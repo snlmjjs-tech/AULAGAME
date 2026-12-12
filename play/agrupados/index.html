@@ -188,6 +188,15 @@ body.paused .pause-badge { display: block; }
 .qtimer { font-family: var(--display); font-size: 1.6rem; color: var(--coral); margin: 0; min-height: 1.6rem; }
 textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); color: var(--cream); border: 2px solid var(--brass-d); border-radius: 10px; padding: 10px; font: inherit; font-size: .95rem; resize: vertical; margin-top: 6px; }
 .settings-wide { grid-column: 1 / -1; }
+.ytbox { min-width: 0; width: min(100%, 300px); }
+.ytrow { display: flex; gap: 8px; align-items: center; }
+.ytrow input[type=text] { flex: 1; min-width: 0; background: var(--night-3); color: var(--cream); border: 2px solid var(--brass-d); border-radius: 10px; padding: 8px 10px; font: inherit; font-size: .9rem; }
+.ytrow .mini { white-space: nowrap; }
+#ytNote { display: block; min-height: 1.1em; margin-top: 4px; color: var(--muted); }
+#ytNote.ok { color: #46D1A0; } #ytNote.bad { color: var(--coral); }
+#ytToast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: min(92vw, 520px); background: rgba(0,0,0,.85); color: var(--cream); border: 2px solid var(--brass-d); border-radius: 12px; padding: 10px 16px; font-weight: 600; font-size: .95rem; z-index: 50; display: none; text-align: center; }
+#ytToast.on { display: block; }
+#ytHost { position: fixed; left: -9999px; top: 0; width: 220px; height: 124px; pointer-events: none; }
 .mini { font-size: .9rem; padding: 8px 14px; box-shadow: none; border-radius: 10px; }
 #sResult > #rescue { order: 1; }
 #sResult > .row { order: 2; }
@@ -239,6 +248,11 @@ textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); colo
           <select id="sOrder"><option value="asc">De menor a mayor</option><option value="rand">Al azar</option></select>
           <label>Duración de la música<small>segundos, al azar entre ambos</small></label>
           <div class="pair"><input type="number" id="sMusMin" min="3" max="60" value="8" aria-label="Música mínima"> a <input type="number" id="sMusMax" min="3" max="60" value="15" aria-label="Música máxima"></div>
+          <label for="sYt">Tu música de YouTube<small>opcional: pega el link y sonará en vez de la del juego</small></label>
+          <div class="ytbox">
+            <div class="ytrow"><input type="text" id="sYt" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" spellcheck="false" aria-describedby="ytNote"><button class="btn ghost mini" type="button" id="btnYtTest">▶ Probar</button></div>
+            <small id="ytNote" aria-live="polite"></small>
+          </div>
           <label for="sCount">Cuenta regresiva<small>segundos para formar grupos</small></label>
           <input type="number" id="sCount" min="5" max="90" value="20">
           <label for="sLang">Idioma en pantalla y voz</label>
@@ -336,6 +350,7 @@ textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); colo
   </main>
 </div>
 <span class="sr-only" id="live" aria-live="polite" style="position:absolute;left:-9999px"></span>
+<div id="ytToast" role="status" aria-live="polite"></div>
 
 <script>
 (function () {
@@ -416,6 +431,7 @@ textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); colo
     EVENTS.sort(function (a, b) { return a.t - b.t; });
   })();
   function startMusic() {
+    if (ytActive()) { stopMusic(true); ytSetup(S.cfg); ytPlay(); return; }   // música propia de YouTube
     if (!ensureAudio()) return;
     stopMusic(true);
     musicBus = ctx.createGain(); musicBus.gain.value = .55; musicBus.connect(master);
@@ -434,6 +450,7 @@ textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); colo
   }
   function stopMusic(quick) {
     clearInterval(musicTimer); musicTimer = null;
+    if (YT.want || YT.testing) { ytPause(); YT.testing = false; var tb = $("#btnYtTest"); if (tb) tb.textContent = "▶ Probar"; }
     if (musicBus) {
       var b = musicBus; musicBus = null;
       b.gain.cancelScheduledValues(ctx.currentTime); b.gain.setTargetAtTime(0, ctx.currentTime, .01);
@@ -515,6 +532,110 @@ textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); colo
   function num(id, def, lo, hi) {
     var v = parseInt($(id).value, 10); if (isNaN(v)) v = def; return Math.max(lo, Math.min(hi, v));
   }
+  /* ---------- música propia de YouTube (opcional) ---------- */
+  var YT_ID = /^[A-Za-z0-9_-]{11}$/;
+  function parseYtId(input) {
+    var s = String(input || "").trim(); if (!s) return null;
+    if (YT_ID.test(s)) return s;
+    var u = null;
+    try { u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : "https://" + s); } catch (e) {}
+    if (u) {
+      var h = u.hostname.toLowerCase().replace(/^www\.|^m\.|^music\./, "");
+      if (h === "youtu.be") { var id = u.pathname.split("/").filter(Boolean)[0]; if (id && YT_ID.test(id)) return id; }
+      else if (h === "youtube.com" || h === "youtube-nocookie.com") {
+        var v = u.searchParams.get("v"); if (v && YT_ID.test(v)) return v;
+        var p = u.pathname.split("/").filter(Boolean), i = -1;
+        ["embed", "shorts", "live", "v"].some(function (k) { i = p.indexOf(k); return i >= 0; });
+        if (i >= 0 && p[i + 1] && YT_ID.test(p[i + 1])) return p[i + 1];
+      }
+    }
+    var m = s.match(/(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/|\/live\/|\/v\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : null;
+  }
+  function parseYtStart(input) {
+    var s = String(input || ""), m = s.match(/[?&](?:t|start)=(\d+)(?!\w)/);
+    if (m) return parseInt(m[1], 10);
+    m = s.match(/[?&]t=(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/);
+    if (m && (m[1] || m[2] || m[3])) return (parseInt(m[1] || 0, 10) * 3600) + (parseInt(m[2] || 0, 10) * 60) + parseInt(m[3] || 0, 10);
+    return 0;
+  }
+  var YT = { id: null, start: 0, player: null, ready: false, want: false, broken: false, loading: false, testing: false };
+  var ytToastT = null;
+  function ytToast(msg) {
+    var el = $("#ytToast"); el.textContent = msg; el.classList.add("on");
+    clearTimeout(ytToastT); ytToastT = setTimeout(function () { el.classList.remove("on"); }, 6000);
+  }
+  function ytActive() { return !!(S.cfg && S.cfg.ytId) && !YT.broken; }
+  function ytFail(msg) {
+    var wasWanted = YT.want; YT.broken = true; YT.want = false; YT.testing = false; $("#btnYtTest").textContent = "▶ Probar";
+    try { if (YT.player && YT.player.pauseVideo) YT.player.pauseVideo(); } catch (e) {}
+    ytToast(msg + " Suena la música del juego.");
+    setNote(msg, "bad");
+    if (wasWanted && S.phase === "spin" && !S.paused) startMusic();
+  }
+  function ytLoad() {
+    if (YT.player || YT.loading) return;
+    YT.loading = true;
+    window.onYouTubeIframeAPIReady = function () {
+      var host = document.createElement("div"); host.id = "ytHost"; document.body.appendChild(host);
+      var inner = document.createElement("div"); host.appendChild(inner);
+      YT.player = new window.YT.Player(inner, {
+        width: 220, height: 124, videoId: YT.id,
+        playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, modestbranding: 1, start: YT.start || 0, origin: location.origin },
+        events: {
+          onReady: function () {
+            YT.ready = true;
+            try { if (S.muted) YT.player.mute(); else YT.player.unMute(); YT.player.setVolume(85); } catch (e) {}
+            if (YT.want && !S.paused) { try { YT.player.playVideo(); } catch (e) {} }
+          },
+          onStateChange: function (e) {
+            if (e.data === 0 && YT.want) { try { YT.player.seekTo(YT.start || 0, true); YT.player.playVideo(); } catch (x) {} }   // al terminar, vuelve a empezar
+          },
+          onError: function () { ytFail("Ese video no se puede reproducir aquí (el dueño no permite usarlo en otras páginas, o es privado)."); }
+        }
+      });
+    };
+    var sc = document.createElement("script"); sc.src = "https://www.youtube.com/iframe_api";
+    sc.onerror = function () { YT.loading = false; ytFail("No se pudo cargar YouTube (¿sin internet?)."); };
+    document.head.appendChild(sc);
+    setTimeout(function () { if (YT.want && !YT.ready && !YT.broken) ytFail("YouTube tardó demasiado en responder."); }, 9000);
+  }
+  /* Prepara el video según los ajustes actuales (se llama al empezar a jugar o al probar). */
+  function ytSetup(cfg) {
+    if (!cfg.ytId) { YT.id = null; return false; }
+    YT.broken = false;
+    if (YT.id !== cfg.ytId || YT.start !== cfg.ytStart) {
+      YT.id = cfg.ytId; YT.start = cfg.ytStart || 0;
+      if (YT.player && YT.ready) { try { YT.player.cueVideoById({ videoId: YT.id, startSeconds: YT.start }); } catch (e) {} }
+    }
+    ytLoad();
+    return true;
+  }
+  function ytPlay() {
+    YT.want = true;
+    if (YT.player && YT.ready) { try { if (S.muted) YT.player.mute(); else YT.player.unMute(); YT.player.playVideo(); } catch (e) {} }
+  }
+  function ytPause() {
+    YT.want = false;
+    try { if (YT.player && YT.ready) YT.player.pauseVideo(); } catch (e) {}
+  }
+  function setNote(msg, kind) { var n = $("#ytNote"); n.textContent = msg || ""; n.className = kind || ""; }
+  function checkYtInput() {
+    var v = $("#sYt").value.trim();
+    if (!v) { setNote("", ""); return; }
+    if (parseYtId(v)) setNote("✓ Link reconocido. Usa “Probar” para escucharlo.", "ok");
+    else setNote("No reconozco ese link de YouTube.", "bad");
+  }
+  $("#sYt").addEventListener("input", checkYtInput);
+  $("#sYt").addEventListener("change", function () { YT.broken = false; });
+  $("#btnYtTest").addEventListener("click", function () {
+    if (YT.testing) { YT.testing = false; ytPause(); $("#btnYtTest").textContent = "▶ Probar"; return; }
+    var cfg = readCfg();
+    if (!cfg.ytId) { setNote(cfg.yt ? "No reconozco ese link de YouTube." : "Pega primero un link de YouTube.", "bad"); return; }
+    S.cfg = cfg; ytSetup(cfg); YT.testing = true; $("#btnYtTest").textContent = "⏹ Detener";
+    ytPlay();
+  });
+
   function readCfg() {
     var c = {};
     c.players = num("#sPlayers", 0, 0, 80);
@@ -524,6 +645,7 @@ textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); colo
     c.count = num("#sCount", 20, 5, 90);
     c.lang = $("#sLang").value; c.voice = $("#sVoice").checked;
     c.out = num("#sOut", 0, 0, 20); c.qOn = $("#sQOn").checked; c.qTime = num("#sQTime", 30, 0, 300); c.qs = $("#sQs").value;
+    c.yt = $("#sYt").value.trim(); c.ytId = parseYtId(c.yt); c.ytStart = parseYtStart(c.yt) || 0;
     return c;
   }
   function saveCfg(c) { try { localStorage.setItem("agrupados-cfg", JSON.stringify(c)); } catch (e) {} }
@@ -534,6 +656,7 @@ textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); colo
       $("#sMusMin").value = c.musMin; $("#sMusMax").value = c.musMax; $("#sCount").value = c.count;
       $("#sLang").value = c.lang; $("#sVoice").checked = !!c.voice;
       $("#sOut").value = c.out || 0; $("#sQOn").checked = !!c.qOn; $("#sQTime").value = (c.qTime == null ? 30 : c.qTime); $("#sQs").value = c.qs || "";
+      $("#sYt").value = c.yt || "";
     } catch (e) {}
   }
   loadCfg();
@@ -619,7 +742,7 @@ textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); colo
     S.rounds = S.cfg.order === "rand" ? shuffle(sizes) : sizes;
     S.idx = 0; S.players = S.cfg.players; S.remaining = S.players;
     S.deck = shuffle(parseQs(S.cfg.qs));
-    ensureAudio(); startSpin();
+    ensureAudio(); ytSetup(S.cfg); startSpin();
   }
   function startSpin() {
     S.paused = false; document.body.classList.remove("paused"); $("#btnPause").textContent = "⏸";
@@ -725,12 +848,14 @@ textarea.qbox { width: 100%; min-height: 130px; background: var(--night-3); colo
     document.body.classList.toggle("paused", S.paused);
     $("#btnPause").textContent = S.paused ? "▶" : "⏸";
     if (ctx) { if (S.paused) ctx.suspend(); else ctx.resume(); }
+    try { if (YT.player && YT.ready) { if (S.paused) YT.player.pauseVideo(); else if (YT.want) YT.player.playVideo(); } } catch (e) {}
     try { if (S.paused) window.speechSynthesis.pause(); else window.speechSynthesis.resume(); } catch (e) {}
     lastT = performance.now();
   }
   function setMute() {
     S.muted = !S.muted; $("#btnMute").textContent = S.muted ? "🔇" : "🔊";
     if (master) master.gain.value = S.muted ? 0 : .9;
+    try { if (YT.player && YT.ready) { if (S.muted) YT.player.mute(); else YT.player.unMute(); } } catch (e) {}
     if (S.muted) cancelSpeech();
   }
 
